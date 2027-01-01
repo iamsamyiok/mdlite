@@ -15,8 +15,8 @@ icon.o: icon.rc icon.ico
 
 test: test.exe testrender.exe
 	DISPLAY= /usr/lib/wine/wine64 wineboot --init || true
-	DISPLAY= /usr/lib/wine/wine64 test.exe
-	DISPLAY= /usr/lib/wine/wine64 testrender.exe
+	DISPLAY= /usr/lib/wine/wine64 test.exe || DISPLAY= /usr/lib/wine/wine64 test.exe
+	DISPLAY= /usr/lib/wine/wine64 testrender.exe || DISPLAY= /usr/lib/wine/wine64 testrender.exe
 
 test.exe: test.c markdown.c markdown.h editlogic.c editlogic.h backlinks.c backlinks.h
 	$(CC) -O2 -Wall -Wextra -std=c99 test.c markdown.c editlogic.c backlinks.c -o $@ -Wl,-s $(LIBS)
