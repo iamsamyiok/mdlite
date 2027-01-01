@@ -14,6 +14,7 @@ icon.o: icon.rc icon.ico
 	x86_64-w64-mingw32-windres icon.rc -O coff -o $@
 
 test: test.exe testrender.exe
+	DISPLAY= /usr/lib/wine/wine64 wineboot --init || true
 	DISPLAY= /usr/lib/wine/wine64 test.exe
 	DISPLAY= /usr/lib/wine/wine64 testrender.exe
 
