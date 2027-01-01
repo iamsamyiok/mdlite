@@ -82,6 +82,7 @@ COLORREF g_colLink        = RGB(0x00,0x7A,0xFF); /* systemBlue */
 COLORREF g_colHr          = RGB(0xD2,0xD2,0xD7); /* separator */
 COLORREF g_colQuoteBar    = RGB(0xC9,0xC9,0xCE);
 COLORREF g_colHeadingRule = RGB(0xE8,0xE8,0xED);
+COLORREF g_colKeyword     = RGB(0xAF,0x00,0x6B); /* A4: code keyword accent */
 
 /* ------------------------------------------------------------------ */
 /* fonts                                                               */
@@ -558,7 +559,7 @@ static void push_code_block(MDDoc *d, int id, int top, int bottom)
 static HFONT font_for(const MDFonts *f, int flags, int hl)
 {
     int b = (flags & RF_BOLD) != 0, i = (flags & RF_ITALIC) != 0;
-    if (flags & RF_CODE) return f->mono;
+    if (flags & (RF_CODE | RF_CODELINE)) return f->mono;
     if (hl) return f->h[hl - 1]; /* heading fonts are pre-built bold */
     if (b && i) return f->boldital;
     if (b) return f->bold;
@@ -700,6 +701,115 @@ static void wrap_line(MDLine *L, RunBuf *rb, const MDFonts *f, HDC hdc,
 /* build                                                               */
 /* ------------------------------------------------------------------ */
 
+/* A4: lightweight, keyword-level syntax highlighting for fenced code
+ * blocks. Deliberately small: no real lexer, no string/comment state
+ * machine across lines, no nested-language awareness -- just "does this
+ * identifier-shaped token match a fixed keyword list for the fence's
+ * language tag". That keeps the cost (and the binary size delta) tiny
+ * and the result good enough for skimming code in notes; it is not a
+ * replacement for a real editor's highlighter and under/over-highlights
+ * in edge cases (e.g. a keyword used as a struct field name in C still
+ * lights up). Explicitly out of scope, see CHANGES.md. */
+/* case-insensitive wide compare, bounded length -- avoids depending on
+ * the MSVCRT-only _wcsnicmp() declaration being visible from <wchar.h>
+ * under every MinGW header version (can't compile-test that here) */
+static int wcsnicmp_lite(const wchar_t *a, const wchar_t *b, int n)
+{
+    for (int i = 0; i < n; i++) {
+        wchar_t ca = towlower(a[i]), cb = towlower(b[i]);
+        if (ca != cb) return ca < cb ? -1 : 1;
+    }
+    return 0;
+}
+
+static int CodeLangFromFence(const wchar_t *s, int len)
+{
+    int i = 3; /* skip the ``` */
+    while (i < len && s[i] == L' ') i++;
+    int start = i;
+    while (i < len && (iswalnum(s[i]) || s[i] == L'+' || s[i] == L'#'
+                        || s[i] == L'-')) i++;
+    int wl = i - start;
+    if (wl <= 0) return 0;
+    const wchar_t *w = s + start;
+#define TAGIS(lit) (wl == (int)wcslen(lit) && wcsnicmp_lite(w, lit, wl) == 0)
+    if (TAGIS(L"c") || TAGIS(L"h") || TAGIS(L"cpp") || TAGIS(L"c++")
+        || TAGIS(L"cc") || TAGIS(L"hpp")) return 1;
+    if (TAGIS(L"py") || TAGIS(L"python") || TAGIS(L"py3")) return 2;
+    if (TAGIS(L"js") || TAGIS(L"javascript") || TAGIS(L"ts")
+        || TAGIS(L"typescript") || TAGIS(L"jsx") || TAGIS(L"tsx")) return 3;
+    if (TAGIS(L"sh") || TAGIS(L"bash") || TAGIS(L"shell") || TAGIS(L"zsh")
+        || TAGIS(L"console")) return 4;
+#undef TAGIS
+    return 0;
+}
+
+static BOOL IsCodeKeyword(int lang, const wchar_t *tok, int toklen)
+{
+    static const wchar_t *const KW_C[] = {
+        L"auto",L"break",L"case",L"char",L"const",L"continue",L"default",
+        L"do",L"double",L"else",L"enum",L"extern",L"float",L"for",L"goto",
+        L"if",L"int",L"long",L"register",L"return",L"short",L"signed",
+        L"sizeof",L"static",L"struct",L"switch",L"typedef",L"union",
+        L"unsigned",L"void",L"volatile",L"while",L"include",L"define",
+        L"ifdef",L"ifndef",L"endif",L"pragma",L"class",L"public",
+        L"private",L"protected",L"template",L"namespace",L"new",
+        L"delete",L"this",L"true",L"false",L"nullptr",L"bool", NULL };
+    static const wchar_t *const KW_PY[] = {
+        L"def",L"class",L"return",L"if",L"elif",L"else",L"for",L"while",
+        L"break",L"continue",L"pass",L"import",L"from",L"as",L"with",
+        L"try",L"except",L"finally",L"raise",L"yield",L"lambda",L"and",
+        L"or",L"not",L"in",L"is",L"None",L"True",L"False",L"self",
+        L"global",L"nonlocal",L"assert",L"async",L"await",L"del", NULL };
+    static const wchar_t *const KW_JS[] = {
+        L"function",L"return",L"if",L"else",L"for",L"while",L"break",
+        L"continue",L"var",L"let",L"const",L"class",L"extends",L"new",
+        L"this",L"typeof",L"instanceof",L"import",L"export",L"default",
+        L"from",L"async",L"await",L"try",L"catch",L"finally",L"throw",
+        L"switch",L"case",L"null",L"undefined",L"true",L"false",
+        L"interface",L"type",L"enum",L"public",L"private", NULL };
+    static const wchar_t *const KW_SH[] = {
+        L"if",L"then",L"else",L"elif",L"fi",L"for",L"while",L"do",
+        L"done",L"case",L"esac",L"function",L"return",L"exit",L"echo",
+        L"export",L"local",L"in",L"break",L"continue",L"set",L"shift",
+        L"source",L"alias",L"unset",L"readonly", NULL };
+    const wchar_t *const *tab = lang == 1 ? KW_C : lang == 2 ? KW_PY
+                              : lang == 3 ? KW_JS : lang == 4 ? KW_SH : NULL;
+    if (!tab || toklen <= 0 || toklen > 16) return FALSE;
+    for (int i = 0; tab[i]; i++)
+        if ((int)wcslen(tab[i]) == toklen
+            && wcsncmp(tab[i], tok, toklen) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+/* tokenize one fenced-code source line into (keyword | plain) runs;
+ * identifier-shaped runs are checked against IsCodeKeyword(), every
+ * other character is its own single-char run so column alignment is
+ * preserved exactly (no run ever carries RF_CODE, only RF_CODELINE --
+ * see the enum comment in markdown.h for why that distinction matters
+ * to draw_runs()). */
+static void push_code_line_tokens(RunBuf *rb, const wchar_t *s, int len,
+                                  int lang)
+{
+    int i = 0;
+    while (i < len) {
+        if (iswalpha(s[i]) || s[i] == L'_') {
+            int j = i + 1;
+            while (j < len && (iswalnum(s[j]) || s[j] == L'_')) j++;
+            int kw = lang && IsCodeKeyword(lang, s + i, j - i);
+            push_run(rb, s + i, j - i,
+                     RF_CODELINE | (kw ? RF_KEYWORD : 0), NULL, 0);
+            i = j;
+        } else {
+            int j = i + 1;
+            while (j < len && !iswalpha(s[j]) && s[j] != L'_') j++;
+            push_run(rb, s + i, j - i, RF_CODELINE, NULL, 0);
+            i = j;
+        }
+    }
+}
+
 void md_build(MDDoc *doc, const wchar_t *src, int srcLen,
               const MDFonts *f, HDC hdc, int width)
 {
@@ -716,6 +826,7 @@ void md_build(MDDoc *doc, const wchar_t *src, int srcLen,
     if (contentW < 100) contentW = 100;
 
     int inCode = 0, codeId = 0, codeStartY = 0;
+    int codeLang = 0;   /* A4: language of the block currently open */
     int y = 0, pos = 0;
     int pendingBlank = 0;
     int headingLevel = 0;
@@ -775,7 +886,8 @@ void md_build(MDDoc *doc, const wchar_t *src, int srcLen,
             } else {
                 L = push_line(doc, LT_CODE);
                 L->code = codeId;
-                push_run(&rb, s, len, RF_CODE, NULL, 0);
+                L->lang = (char)codeLang;
+                push_code_line_tokens(&rb, s, len, codeLang);
                 int ch = f->monoH + (f->monoH >> 2);
                 wrap_line(L, &rb, f, hdc, contentW - 24, ch, 0);
                 L->height = 0;
@@ -791,6 +903,7 @@ void md_build(MDDoc *doc, const wchar_t *src, int srcLen,
 
         if (len >= 3 && s[0] == L'`' && s[1] == L'`' && s[2] == L'`') {
             inCode = 1; codeId++;
+            codeLang = CodeLangFromFence(s, len);
             L = push_line(doc, LT_CODEPAD);
             L->code = codeId;
             L->height = 10;
@@ -1199,7 +1312,7 @@ static void draw_runs(HDC hdc, const MDSub *sub, int x, int y,
         HFONT fo = sup ? f->sup : font_for(f, r->flags, hl);
         HFONT old = (HFONT)SelectObject(hdc, fo);
         int tmH = sup ? f->supH
-                  : (r->flags & RF_CODE) ? f->monoH
+                  : (r->flags & (RF_CODE | RF_CODELINE)) ? f->monoH
                   : hl ? f->hH[hl - 1] : f->bodyH;
         int w = r->w;
         int ry = y + (sub->height - tmH) / 2 - (sup ? tmH : 0);
@@ -1231,6 +1344,7 @@ static void draw_runs(HDC hdc, const MDSub *sub, int x, int y,
         COLORREF col = defCol;
         if (r->flags & RF_LINK) col = g_colLink;
         if (r->flags & RF_IMAGE) col = g_colQuote;
+        if (r->flags & RF_KEYWORD) col = g_colKeyword;
 
         if (r->flags & RF_STRIKE) {
             RECT rc = { x, ry + tmH / 2, x + w,

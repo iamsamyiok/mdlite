@@ -1,0 +1,23 @@
+# winget installer manifest draft (see the defaultLocale file in this
+# folder for the gaps you must fill in — SHA256 + exact release URL —
+# before this can be submitted to microsoft/winget-pkgs).
+PackageIdentifier: iamsamyiok.MDLite
+PackageVersion: 2.3.1
+InstallerLocale: en-US
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: portable
+Scope: user
+Commands:
+  - mdlite
+FileExtensions:
+  - md
+  - markdown
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/iamsamyiok/mdlite/releases/download/v2.3.1/MDLite.exe
+    InstallerSha256: "REPLACE_WITH_REAL_SHA256_OF_THE_RELEASE_EXE"
+    NestedInstallerType: portable
+ManifestType: installer
+ManifestVersion: 1.6.0

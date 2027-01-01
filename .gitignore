@@ -33,3 +33,22 @@ testnotes/
 bl_debug.log
 Ps1file
 *.ps1
+
+# 调试/编译日志与一次性仓库记录 -- 硬化阶段清理掉的那类文件，不应再被提交
+# (v2.3.1 hardening pass: compile_err.txt, compile_out.txt, dbg_build.txt,
+#  out.txt, test_out.txt, asan.log, gcc_err.txt, gccv.log, err.txt,
+#  err_*.c.txt, session-summary.md were tracked in the repo by mistake)
+*.log
+err.txt
+err_*.txt
+compile_err.txt
+compile_out.txt
+dbg_build.txt
+out.txt
+test_out.txt
+gcc_err.txt
+session-summary.md
+gdb_cmds.txt
+gdb_*.log
+*.user.ini
+/MDLite.ini

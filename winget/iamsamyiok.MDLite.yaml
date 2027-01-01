@@ -1,0 +1,32 @@
+# winget manifest draft for MDLite — NOT submitted, NOT validated against
+# the winget-pkgs schema validator or `winget validate` (no Windows/winget
+# tooling available in this environment). Treat as a starting point: run
+# `winget validate --manifest .` and the winget-pkgs PR checks before
+# submitting to microsoft/winget-pkgs. Split into the standard 3 files
+# (installer/locale/version) expected by that repo; single-file form
+# shown here for readability — see the other two files in this folder.
+#
+# Known gaps you must fill in before submitting:
+#   - InstallerSha256: compute from the actual release MDLite.exe asset
+#     (`CertUtil -hashfile MDLite.exe SHA256` on Windows, or sha256sum
+#     on any other OS) — a placeholder cannot be computed here without
+#     downloading the real release binary, which this environment has
+#     no network access to do.
+#   - ReleaseDate / InstallerUrl: fill in from the actual GitHub release
+#     you are packaging.
+PackageIdentifier: iamsamyiok.MDLite
+PackageVersion: 2.3.1
+PackageLocale: en-US
+Publisher: iamsamyiok
+PackageName: MDLite
+License: MIT
+ShortDescription: A minimal, single-exe native Windows Markdown editor (~170KB, zero dependencies)
+Moniker: mdlite
+Tags:
+  - markdown
+  - editor
+  - notes
+  - knowledge-base
+  - lightweight
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

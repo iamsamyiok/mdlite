@@ -1,0 +1,19 @@
+PackageIdentifier: iamsamyiok.MDLite
+PackageVersion: 2.3.1
+PackageLocale: en-US
+Publisher: iamsamyiok
+PackageName: MDLite
+License: MIT
+ShortDescription: A minimal, single-exe native Windows Markdown editor (~170KB, zero dependencies)
+Description: |
+  MDLite is an extremely lightweight native Windows Markdown editor and
+  viewer written in pure C + Win32/GDI. Single ~170KB exe, zero runtime
+  dependencies, ~2-3MB memory for an empty document. Supports GFM tables
+  and task lists, a file tree, wiki-links with backlinks and a knowledge
+  graph, slash commands, callouts, a built-in git-compatible snapshot
+  history engine, OpenAI-compatible streaming AI chat, HTML export, and
+  (as of 2.3.1) tabs-free quick file switching, workspace full-text
+  search, dark mode, lightweight code syntax highlighting, and
+  synchronized split-view scrolling.
+ManifestType: locale
+ManifestVersion: 1.6.0

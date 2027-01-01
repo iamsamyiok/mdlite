@@ -293,6 +293,61 @@ int main(void)
     expect(doc.ncodeBlocks == 1, "unterminated fence also cached");
     md_free(&doc);
 
+    /* ---- A4: fenced-code syntax highlighting (keyword-level) ---- */
+    {
+        const wchar_t *c1 =
+            L"```c\n"
+            L"int main(void) {\n"
+            L"    return 0;\n"
+            L"}\n"
+            L"```\n";
+        md_build(&doc, c1, lstrlenW(c1), &f, dc, 700);
+        int sawIntKw = 0, sawReturnKw = 0, sawMainNotKw = 0, langOk = 1;
+        for (int i = 0; i < doc.nlines; i++) {
+            MDLine *L = &doc.lines[i];
+            if (L->type != LT_CODE) continue;
+            if (L->lang != 1) langOk = 0;
+            for (int k = 0; k < L->nsubs; k++)
+                for (int r = 0; r < L->subs[k].nruns; r++) {
+                    MDRun *R = &L->subs[k].runs[r];
+                    if (R->len == 3 && !wcsncmp(R->ptr, L"int", 3)
+                        && (R->flags & RF_KEYWORD)) sawIntKw = 1;
+                    if (R->len == 6 && !wcsncmp(R->ptr, L"return", 6)
+                        && (R->flags & RF_KEYWORD)) sawReturnKw = 1;
+                    if (R->len == 4 && !wcsncmp(R->ptr, L"main", 4)
+                        && !(R->flags & RF_KEYWORD)) sawMainNotKw = 1;
+                    /* every code-line run must carry RF_CODELINE (font
+                     * selection) and never RF_CODE (would paint a
+                     * fragmented per-token pill bg -- see markdown.h) */
+                    if (!(R->flags & RF_CODELINE) || (R->flags & RF_CODE))
+                        langOk = 0;
+                }
+        }
+        expect(langOk, "syntax-hl: ```c lines tagged lang=c, no stray RF_CODE");
+        expect(sawIntKw && sawReturnKw, "syntax-hl: C keywords recolored");
+        expect(sawMainNotKw, "syntax-hl: identifier 'main' is not a keyword");
+        md_free(&doc);
+    }
+    {
+        /* python + js + bash fence tags all resolve, unknown tag -> 0 */
+        struct { const wchar_t *tag; int want; } langs[] = {
+            { L"```python\nif x:\n    pass\n```\n", 2 },
+            { L"```js\nfunction f() {}\n```\n", 3 },
+            { L"```bash\nfor x in y; do echo $x; done\n```\n", 4 },
+            { L"```yaml\nkey: value\n```\n", 0 },
+        };
+        int allOk = 1;
+        for (int t = 0; t < 4; t++) {
+            md_build(&doc, langs[t].tag, lstrlenW(langs[t].tag), &f, dc, 700);
+            int got = -1;
+            for (int i = 0; i < doc.nlines; i++)
+                if (doc.lines[i].type == LT_CODE) { got = doc.lines[i].lang; break; }
+            if (got != langs[t].want) allOk = 0;
+            md_free(&doc);
+        }
+        expect(allOk, "syntax-hl: py/js/bash fence tags map, unknown tag -> none");
+    }
+
     /* ---- escapes / autolinks / highlights / nested quotes / emoji ---- */
     char *html = NULL;
     int hl = 0;

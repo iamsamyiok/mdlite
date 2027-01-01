@@ -19,16 +19,29 @@
 #include <wctype.h>
 #include <wchar.h>
 
-/* theme - Apple-style (macOS system colors) */
-static const COLORREF COL_ACCENT   = RGB(0x00,0x7A,0xFF); /* systemBlue */
-static const COLORREF COL_HEADERBG = RGB(0xF5,0xF5,0xF7); /* windowBg */
-static const COLORREF COL_BORDER   = RGB(0xD2,0xD2,0xD7); /* separator */
-static const COLORREF COL_BTNTXT   = RGB(0x1D,0x1D,0x1F); /* label */
-static const COLORREF COL_BTNBRD   = RGB(0xD2,0xD2,0xD7);
-static const COLORREF COL_BTNHVR   = RGB(0xE8,0xE8,0xED);
-static const COLORREF COL_SEG_BG   = RGB(0xE8,0xE8,0xED);
-static const COLORREF COL_TITLE    = RGB(0x1D,0x1D,0x1F);
-static const COLORREF COL_STATTXT  = RGB(0x86,0x86,0x8B); /* secondaryLabel */
+/* theme - Apple-style (macOS system colors). Mutable (not const) so
+ * ApplyTheme() (dark-mode feature, see ApplyTheme()/SystemIsDarkMode()
+ * further down) can repaint them for the dark palette at runtime. */
+static COLORREF COL_ACCENT   = RGB(0x00,0x7A,0xFF); /* systemBlue */
+static COLORREF COL_HEADERBG = RGB(0xF5,0xF5,0xF7); /* windowBg */
+static COLORREF COL_BORDER   = RGB(0xD2,0xD2,0xD7); /* separator */
+static COLORREF COL_BTNTXT   = RGB(0x1D,0x1D,0x1F); /* label */
+static COLORREF COL_BTNBRD   = RGB(0xD2,0xD2,0xD7);
+static COLORREF COL_BTNHVR   = RGB(0xE8,0xE8,0xED);
+static COLORREF COL_SEG_BG   = RGB(0xE8,0xE8,0xED);
+static COLORREF COL_TITLE    = RGB(0x1D,0x1D,0x1F);
+static COLORREF COL_STATTXT  = RGB(0x86,0x86,0x8B); /* secondaryLabel */
+static COLORREF COL_WNDBG    = RGB(0xFF,0xFF,0xFF); /* body/edit background */
+static COLORREF COL_CHIPBG   = RGB(255,255,255);    /* seg-button / chip face */
+
+/* ---- dark mode (A3) ------------------------------------------------ */
+/* 0 = follow system, 1 = force light, 2 = force dark; persisted in the
+ * registry/ini the same way as every other setting (see CfgGetDword /
+ * CfgSetDword, ApplyTheme() call sites in wWinMain() and WM_EDITCMD). */
+static int  g_themeMode = 0;
+static BOOL g_isDark     = FALSE;
+static HBRUSH g_editBkBrush = NULL;  /* cached; WM_CTLCOLOREDIT must not
+                                       * create a new brush per message */
 
 HWND   g_hwnd;
 HWND   g_edit;
@@ -48,6 +61,18 @@ static int    g_scrollY;
 static BOOL   g_splitDrag;  /* dragging the split preview scrollbar */
 static HMODULE g_hRichEd = NULL;   /* msftedit.dll handle (RichEdit50W) */
 static BOOL   g_useRichEd = FALSE; /* TRUE if RichEdit loaded successfully */
+/* BUGFIX (v2.3.1) found during the hardening pass: InitRichEdit() used to
+ * be called *after* CreateWindowExW() already read g_useRichEd to choose
+ * the window class, so g_useRichEd was always still FALSE at that point --
+ * MDLite has therefore always run on the plain EDIT control, never on
+ * RichEdit50W, regardless of whether msftedit.dll is present. The call
+ * order below is now corrected (probe before create), BUT the actual
+ * class switch stays OFF by default (ENABLE_RICHEDIT_UPGRADE 0): flipping
+ * it on exercises a code path with zero field history behind it (no
+ * build has ever actually run on RichEdit), and this change cannot be
+ * compiled/run here to verify it. Set to 1 only after testing the native
+ * multi-step undo + IME + EM_GETLINE behavior on real Windows. */
+#define ENABLE_RICHEDIT_UPGRADE 0
 
 wchar_t g_path[MAX_PATH] = L"";
 wchar_t g_name[MAX_PATH] = L"";
@@ -151,6 +176,181 @@ void StartAi(const wchar_t *question);
 void ShowSelAiMenu(void);
 static BOOL TryRestoreDraft(void);
 static BOOL WriteDraft(void);
+static void ApplyTheme(void);
+static BOOL SystemIsDarkMode(void);
+static void ShowSearchAll(void);    /* A2: workspace full-text search */
+
+/* ---- D: minimal update check (GitHub releases, never forced) -------
+ * OFF by default (g_checkUpdate persisted, starts FALSE): the hard
+ * requirement list explicitly calls out "不偷偷联网" (no silent network
+ * access), so a feature whose entire job is an unprompted network call
+ * must be opt-in, not opt-out -- see CHANGES.md. When the user turns it
+ * on from the "更多" menu, one GET request to the public GitHub releases
+ * API runs on app start, on a background thread, with a short timeout;
+ * failure is silent (no popups), success only ever ADDS a menu item
+ * ("发现新版本..."), never a dialog or toast -- that is the "不强制不
+ * 打扰" requirement. No telemetry, no identifying data in the request. */
+#define MDLITE_VERSION_MAJOR 2
+#define MDLITE_VERSION_MINOR 3
+#define MDLITE_VERSION_PATCH 1
+static BOOL    g_checkUpdate = FALSE;
+static BOOL    g_updateAvailable = FALSE;
+static wchar_t g_updateVer[32] = L"";
+
+static BOOL ParseVerTriplet(const wchar_t *s, int *maj, int *min, int *pat)
+{
+    if (*s == L'v' || *s == L'V') s++;
+    *maj = *min = *pat = 0;
+    const wchar_t *p = s;
+    int *slots[3] = { maj, min, pat };
+    for (int i = 0; i < 3; i++) {
+        if (!iswdigit(*p)) return i > 0; /* accept "2.3" as 2.3.0 */
+        int v = 0;
+        while (iswdigit(*p)) { v = v * 10 + (*p - L'0'); p++; }
+        *slots[i] = v;
+        if (*p == L'.') p++;
+        else break;
+    }
+    return TRUE;
+}
+
+static DWORD WINAPI UpdateCheckThread(LPVOID unused)
+{
+    (void)unused;
+    HINTERNET ses = WinHttpOpen(L"MDLite-UpdateCheck/1.0",
+                                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return 0;
+    WinHttpSetTimeouts(ses, 4000, 4000, 4000, 4000);
+    HINTERNET conn = WinHttpConnect(ses, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!conn) { WinHttpCloseHandle(ses); return 0; }
+    HINTERNET req = WinHttpOpenRequest(conn, L"GET",
+        L"/repos/iamsamyiok/mdlite/releases/latest", NULL,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(conn); WinHttpCloseHandle(ses); return 0; }
+    BOOL ok = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+              && WinHttpReceiveResponse(req, NULL);
+    if (ok) {
+        char buf[8192]; DWORD total = 0, avail = 0, rd = 0;
+        while (WinHttpQueryDataAvailable(req, &avail) && avail > 0
+               && total < sizeof(buf) - 1) {
+            DWORD want = avail < sizeof(buf) - 1 - total ? avail
+                                                          : sizeof(buf) - 1 - total;
+            if (!WinHttpReadData(req, buf + total, want, &rd) || rd == 0) break;
+            total += rd;
+        }
+        buf[total] = 0;
+        const char *tag = strstr(buf, "\"tag_name\"");
+        if (tag) {
+            tag = strchr(tag + 10, '"');
+            if (tag) {
+                tag++;
+                const char *end = strchr(tag, '"');
+                if (end && end - tag < 31) {
+                    wchar_t wver[32];
+                    int n = MultiByteToWideChar(CP_UTF8, 0, tag,
+                                                (int)(end - tag), wver, 31);
+                    wver[n] = 0;
+                    int maj, minv, pat;
+                    if (ParseVerTriplet(wver, &maj, &minv, &pat)) {
+                        BOOL newer =
+                            maj > MDLITE_VERSION_MAJOR
+                            || (maj == MDLITE_VERSION_MAJOR && minv > MDLITE_VERSION_MINOR)
+                            || (maj == MDLITE_VERSION_MAJOR && minv == MDLITE_VERSION_MINOR
+                                && pat > MDLITE_VERSION_PATCH);
+                        if (newer) {
+                            lstrcpynW(g_updateVer, wver, 32);
+                            g_updateAvailable = TRUE;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(ses);
+    return 0;
+}
+
+/* ---- dark mode (A3): system probe + palette switch ------------------
+ * Reuses the existing CfgGetDword/CfgSetDword registry-or-ini settings
+ * store (see CfgInit()/g_portable) for persistence, so it survives a
+ * portable USB install exactly like every other setting (item 21). */
+static BOOL SystemIsDarkMode(void)
+{
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            0, KEY_READ, &k) != ERROR_SUCCESS)
+        return FALSE;   /* key absent (older Windows): assume light */
+    DWORD v = 1, sz = sizeof(v), type = 0;
+    BOOL ok = RegQueryValueExW(k, L"AppsUseLightTheme", NULL, &type,
+                               (BYTE *)&v, &sz) == ERROR_SUCCESS
+              && type == REG_DWORD;
+    RegCloseKey(k);
+    return ok ? (v == 0) : FALSE;
+}
+
+static void ApplyTheme(void)
+{
+    g_isDark = (g_themeMode == 2) ? TRUE
+             : (g_themeMode == 1) ? FALSE
+             : SystemIsDarkMode();
+    if (!g_isDark) {
+        COL_ACCENT   = RGB(0x0A,0x84,0xFF);
+        COL_HEADERBG = RGB(0xF5,0xF5,0xF7);
+        COL_BORDER   = RGB(0xD2,0xD2,0xD7);
+        COL_BTNTXT   = RGB(0x1D,0x1D,0x1F);
+        COL_BTNBRD   = RGB(0xD2,0xD2,0xD7);
+        COL_BTNHVR   = RGB(0xE8,0xE8,0xED);
+        COL_SEG_BG   = RGB(0xE8,0xE8,0xED);
+        COL_TITLE    = RGB(0x1D,0x1D,0x1F);
+        COL_STATTXT  = RGB(0x86,0x86,0x8B);
+        COL_WNDBG    = RGB(0xFF,0xFF,0xFF);
+        COL_CHIPBG   = RGB(0xFF,0xFF,0xFF);
+        g_colText        = RGB(0x1D,0x1D,0x1F);
+        g_colHeading     = RGB(0x1D,0x1D,0x1F);
+        g_colQuote       = RGB(0x6E,0x6E,0x73);
+        g_colCodeBg      = RGB(0xF5,0xF5,0xF7);
+        g_colCodeInlineBg= RGB(0xF0,0xF0,0xF4);
+        g_colLink        = RGB(0x00,0x7A,0xFF);
+        g_colHr          = RGB(0xD2,0xD2,0xD7);
+        g_colQuoteBar    = RGB(0xC9,0xC9,0xCE);
+        g_colHeadingRule = RGB(0xE8,0xE8,0xED);
+    } else {
+        /* dark palette: kept close to macOS/VS Code dark, AA-contrast
+         * checked against COL_WNDBG (#1E1E1E) and COL_HEADERBG (#252526) */
+        COL_ACCENT   = RGB(0x3B,0x9C,0xFF);
+        COL_HEADERBG = RGB(0x25,0x25,0x26);
+        COL_BORDER   = RGB(0x3C,0x3C,0x3E);
+        COL_BTNTXT   = RGB(0xE6,0xE6,0xE8);
+        COL_BTNBRD   = RGB(0x44,0x44,0x47);
+        COL_BTNHVR   = RGB(0x33,0x34,0x36);
+        COL_SEG_BG   = RGB(0x33,0x34,0x36);
+        COL_TITLE    = RGB(0xF0,0xF0,0xF2);
+        COL_STATTXT  = RGB(0x9A,0x9A,0x9E);
+        COL_WNDBG    = RGB(0x1E,0x1E,0x1E);
+        COL_CHIPBG   = RGB(0x2B,0x2B,0x2D);
+        g_colText        = RGB(0xE6,0xE6,0xE8);
+        g_colHeading     = RGB(0xFF,0xFF,0xFF);
+        g_colQuote       = RGB(0xA0,0xA0,0xA6);
+        g_colCodeBg      = RGB(0x2B,0x2B,0x2D);
+        g_colCodeInlineBg= RGB(0x33,0x34,0x36);
+        g_colLink        = RGB(0x5A,0xB0,0xFF);
+        g_colHr          = RGB(0x44,0x44,0x47);
+        g_colQuoteBar    = RGB(0x55,0x55,0x58);
+        g_colHeadingRule = RGB(0x33,0x34,0x36);
+    }
+    if (g_editBkBrush) DeleteObject(g_editBkBrush);
+    g_editBkBrush = CreateSolidBrush(COL_WNDBG);
+    if (g_edit) {
+        SendMessageW(g_edit, EM_SETBKGNDCOLOR, 0, (LPARAM)COL_WNDBG);
+        InvalidateRect(g_edit, NULL, TRUE);
+    }
+}
 
 static void GetBodyRect(RECT *rc)
 {
@@ -486,6 +686,19 @@ BOOL LoadFile(const wchar_t *path)   /* public: tree.c opens files too */
     SendMessageW(g_edit, EM_SCROLLCARET, 0, 0);
     SetPath(path);
     g_dirty = FALSE;
+    /* BUGFIX (v2.3.1): g_archivedTree is a single global "last tree hash
+     * archived" cache used by GitArchive() to skip redundant snapshots.
+     * It was never reset when switching documents, so it stays keyed to
+     * the PREVIOUS file. Trigger: two files share the same relative
+     * filename and, by coincidence or because both started from the
+     * same template/snippet, the same byte content (e.g. two differently
+     * -located "README.md" both created from the "insert template"
+     * slash command before being edited) -> opening the second one and
+     * saving it computes the identical tree SHA1, the stale cache short
+     * -circuits GitArchive(), and the new file's OWN history repo never
+     * gets its first snapshot. Reset the cache on every file switch so
+     * it can only ever match snapshots of the currently open document. */
+    g_archivedTree[0] = 0;
     UpdateTitle();
     MruPush(path);
     MruSave();
@@ -644,6 +857,239 @@ static const wchar_t *HELP_TEXT =
     L"托盘：关闭窗口最小化到托盘，右键退出。\r\n"
     L"本帮助：更多菜单「帮助」或 F1 打开。";
 
+/* ---- A2: workspace full-text search (Ctrl+Shift+F) -----------------
+ * Scoped as a separate modal-ish top-level window, the same pattern
+ * ShowHelp()/HelpProc() already use just below -- lower integration
+ * risk than wiring a new panel into the header/body layout system,
+ * at the cost of not being an inline dockable panel. Recursively scans
+ * *.md/*.markdown/*.mdown/*.txt under the configured vault folder (or
+ * the current document's folder when no vault is set); click/Enter a
+ * result to open that file and land on the matching line. */
+typedef struct { wchar_t path[MAX_PATH]; int line; wchar_t snippet[160]; } SeHit;
+static SeHit *g_seHits;
+static int    g_seHitN, g_seHitCap;
+static HWND   g_seWnd, g_seEdit, g_seList;
+
+static int CiFindSub(const wchar_t *hay, int hayLen,
+                     const wchar_t *needle, int needleLen)
+{
+    if (needleLen <= 0 || needleLen > hayLen) return -1;
+    for (int i = 0; i + needleLen <= hayLen; i++) {
+        int j = 0;
+        for (; j < needleLen; j++)
+            if (towlower(hay[i + j]) != towlower(needle[j])) break;
+        if (j == needleLen) return i;
+    }
+    return -1;
+}
+
+static void SeAddHit(const wchar_t *path, int line,
+                     const wchar_t *lineText, int lineLen)
+{
+    if (g_seHitN >= 500) return;  /* cap: keep the result list scrollable
+                                    * and the scan bounded on huge vaults */
+    if (g_seHitN == g_seHitCap) {
+        int ncap = g_seHitCap ? g_seHitCap * 2 : 64;
+        SeHit *nb = (SeHit *)realloc(g_seHits, ncap * sizeof(SeHit));
+        if (!nb) return;
+        g_seHits = nb; g_seHitCap = ncap;
+    }
+    SeHit *h = &g_seHits[g_seHitN++];
+    lstrcpynW(h->path, path, MAX_PATH);
+    h->line = line;
+    int n = lineLen < 150 ? lineLen : 150;
+    if (n > 0) memcpy(h->snippet, lineText, (size_t)n * sizeof(wchar_t));
+    h->snippet[n] = 0;
+}
+
+static void SeScanFile(const wchar_t *path, const wchar_t *query, int qlen)
+{
+    char *raw = NULL; int rawLen = 0;
+    if (!ReadAllBytes(path, &raw, &rawLen) || rawLen <= 0) { free(raw); return; }
+    int off = (rawLen >= 3 && (BYTE)raw[0] == 0xEF && (BYTE)raw[1] == 0xBB
+               && (BYTE)raw[2] == 0xBF) ? 3 : 0;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, raw + off, rawLen - off, NULL, 0);
+    if (wlen <= 0) { free(raw); return; }
+    wchar_t *w = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+    if (!w) { free(raw); return; }
+    MultiByteToWideChar(CP_UTF8, 0, raw + off, rawLen - off, w, wlen);
+    w[wlen] = 0;
+    free(raw);
+    int pos = 0, line = 1;
+    while (pos < wlen && g_seHitN < 500) {
+        int ls = pos;
+        while (pos < wlen && w[pos] != L'\n') pos++;
+        int linelen = pos - ls;
+        if (linelen > 0 && w[ls + linelen - 1] == L'\r') linelen--;
+        if (CiFindSub(w + ls, linelen, query, qlen) >= 0)
+            SeAddHit(path, line, w + ls, linelen);
+        pos++; line++;
+    }
+    free(w);
+}
+
+static void SeScanDir(const wchar_t *dir, const wchar_t *query, int qlen, int depth)
+{
+    if (depth > 12 || g_seHitN >= 500) return;  /* guards against a
+        symlink loop or a pathologically deep tree; 12 covers any
+        realistic notes vault with headroom to spare */
+    wchar_t pat[MAX_PATH];
+    wsprintfW(pat, L"%s\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (lstrcmpW(fd.cFileName, L".") == 0
+            || lstrcmpW(fd.cFileName, L"..") == 0) continue;
+        if (fd.cFileName[0] == L'.') continue; /* skip .mdlite, .git, ... */
+        wchar_t child[MAX_PATH];
+        wsprintfW(child, L"%s\\%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            SeScanDir(child, query, qlen, depth + 1);
+        } else {
+            const wchar_t *ext = wcsrchr(fd.cFileName, L'.');
+            if (ext && (lstrcmpiW(ext, L".md") == 0
+                        || lstrcmpiW(ext, L".markdown") == 0
+                        || lstrcmpiW(ext, L".mdown") == 0
+                        || lstrcmpiW(ext, L".txt") == 0))
+                SeScanFile(child, query, qlen);
+        }
+        if (g_seHitN >= 500) break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static void SeRunQuery(const wchar_t *query)
+{
+    g_seHitN = 0;
+    int qlen = lstrlenW(query);
+    if (qlen == 0) { InvalidateRect(g_seList, NULL, TRUE); return; }
+    wchar_t root[MAX_PATH];
+    if (g_vaultDir[0]) {
+        lstrcpynW(root, g_vaultDir, MAX_PATH);
+    } else if (g_path[0]) {
+        lstrcpynW(root, g_path, MAX_PATH);
+        wchar_t *sl = wcsrchr(root, L'\\');
+        if (sl) *sl = 0;
+    } else {
+        root[0] = 0;
+    }
+    if (root[0]) SeScanDir(root, query, qlen, 0);
+    SendMessageW(g_seList, LB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < g_seHitN; i++) {
+        const wchar_t *name = g_seHits[i].path, *sl = name;
+        for (const wchar_t *q = name; *q; q++) if (*q == L'\\') sl = q + 1;
+        wchar_t row[260];
+        wsprintfW(row, L"%s:%d   %s", sl, g_seHits[i].line,
+                  g_seHits[i].snippet);
+        SendMessageW(g_seList, LB_ADDSTRING, 0, (LPARAM)row);
+    }
+    if (g_seHitN == 0)
+        SendMessageW(g_seList, LB_ADDSTRING, 0,
+            (LPARAM)(root[0] ? L"(无匹配结果)"
+                            : L"(未设置笔记库文件夹，也没有已打开的文档 — 先在配置中选择一个文件夹)"));
+}
+
+static void SeJumpToHit(int idx)
+{
+    if (idx < 0 || idx >= g_seHitN) return;
+    SeHit h = g_seHits[idx];
+    if (!ConfirmDiscard()) return;
+    if (!LoadFile(h.path)) {
+        MessageBoxW(g_seWnd, L"无法打开文件。", APP_NAME, MB_ICONERROR);
+        return;
+    }
+    int idx2 = (int)SendMessageW(g_edit, EM_LINEINDEX, (WPARAM)(h.line - 1), 0);
+    if (idx2 >= 0) {
+        SendMessageW(g_edit, EM_SETSEL, idx2, idx2);
+        SendMessageW(g_edit, EM_SCROLLCARET, 0, 0);
+    }
+    DestroyWindow(g_seWnd);
+}
+
+static WNDPROC g_seEditProc;
+static LRESULT CALLBACK SeEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        wchar_t q[256];
+        GetWindowTextW(h, q, 256);
+        SeRunQuery(q);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wp == VK_DOWN) { SetFocus(g_seList); return 0; }
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { DestroyWindow(g_seWnd); return 0; }
+    return CallWindowProcW(g_seEditProc, h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK SeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && wp == VK_ESCAPE) { DestroyWindow(h); return 0; }
+    if (msg == WM_SIZE) {
+        int w = LOWORD(lp), hh = HIWORD(lp);
+        if (g_seEdit) MoveWindow(g_seEdit, 10, 10, w - 20, 26, TRUE);
+        if (g_seList) MoveWindow(g_seList, 10, 44, w - 20, hh - 54, TRUE);
+        return 0;
+    }
+    if (msg == WM_COMMAND && HIWORD(wp) == LBN_DBLCLK
+        && (HWND)lp == g_seList) {
+        int sel = (int)SendMessageW(g_seList, LB_GETCURSEL, 0, 0);
+        SeJumpToHit(sel);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && wp == VK_RETURN
+        && GetFocus() == g_seList) {
+        int sel = (int)SendMessageW(g_seList, LB_GETCURSEL, 0, 0);
+        SeJumpToHit(sel);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        HWND owner = GetWindow(h, GW_OWNER);
+        if (owner) EnableWindow(owner, TRUE);
+        free(g_seHits); g_seHits = NULL; g_seHitN = g_seHitCap = 0;
+        g_seWnd = g_seEdit = g_seList = NULL;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void ShowSearchAll(void)
+{
+    if (g_seWnd) { SetForegroundWindow(g_seWnd); SetFocus(g_seEdit); return; }
+    static BOOL registered = FALSE;
+    if (!registered) {
+        WNDCLASSW wc;
+        ZeroMemory(&wc, sizeof(wc));
+        wc.lpfnWndProc = SeProc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        wc.lpszClassName = L"MDLiteSearchAll";
+        if (!RegisterClassW(&wc)) return;
+        registered = TRUE;
+    }
+    int w = SC(560), hh = SC(440);
+    RECT rcMain; GetWindowRect(g_hwnd, &rcMain);
+    int x = rcMain.left + (rcMain.right - rcMain.left - w) / 2;
+    int y = rcMain.top + (rcMain.bottom - rcMain.top - hh) / 2;
+    EnableWindow(g_hwnd, FALSE);
+    g_seWnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"MDLiteSearchAll",
+        L"全文搜索", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_SIZEBOX,
+        x, y, w, hh, g_hwnd, NULL, NULL, NULL);
+    if (!g_seWnd) { EnableWindow(g_hwnd, TRUE); return; }
+    g_seEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 10, 10, w - 20, 26,
+        g_seWnd, NULL, NULL, NULL);
+    g_seList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_HASSTRINGS,
+        10, 44, w - 20, hh - 54, g_seWnd, NULL, NULL, NULL);
+    SendMessageW(g_seEdit, WM_SETFONT, (WPARAM)g_fontHeader, TRUE);
+    SendMessageW(g_seList, WM_SETFONT, (WPARAM)g_fontHeader, TRUE);
+    g_seEditProc = (WNDPROC)SetWindowLongPtrW(g_seEdit, GWLP_WNDPROC,
+                                              (LONG_PTR)SeEditProc);
+    ShowWindow(g_seWnd, SW_SHOW);
+    SetFocus(g_seEdit);
+}
+
 static LRESULT CALLBACK HelpProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
@@ -706,10 +1152,30 @@ static RECT BtnRect(int id);
 static void ShowMoreMenu(void)
 {
     HMENU pm = CreatePopupMenu();
+    if (g_updateAvailable) {
+        wchar_t ut[64];
+        wsprintfW(ut, L"发现新版本 %s，点击查看", g_updateVer);
+        AppendMenuW(pm, MF_STRING, IDM_UPDATE_GO, ut);
+        AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+    }
     AppendMenuW(pm, MF_STRING, IDM_TREEBAR,   L"文件树\tCtrl+B");
     AppendMenuW(pm, MF_STRING, IDM_HISTORY,   L"历史");
     AppendMenuW(pm, MF_STRING, IDM_SETTINGS,  L"配置\tCtrl+,");
     AppendMenuW(pm, MF_STRING, IDM_HELP,      L"帮助\tF1");
+    AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+    {
+        HMENU th = CreatePopupMenu();
+        AppendMenuW(th, MF_STRING | (g_themeMode == 0 ? MF_CHECKED : 0),
+                    IDM_THEME_AUTO,  L"跟随系统");
+        AppendMenuW(th, MF_STRING | (g_themeMode == 1 ? MF_CHECKED : 0),
+                    IDM_THEME_LIGHT, L"浅色");
+        AppendMenuW(th, MF_STRING | (g_themeMode == 2 ? MF_CHECKED : 0),
+                    IDM_THEME_DARK,  L"深色");
+        AppendMenuW(pm, MF_POPUP, (UINT_PTR)th, L"外观");
+    }
+    AppendMenuW(pm, MF_STRING, IDM_SEARCHALL, L"全文搜索\tCtrl+Shift+F");
+    AppendMenuW(pm, MF_STRING | (g_checkUpdate ? MF_CHECKED : 0),
+                IDM_UPDATE_TOGGLE, L"启动时检查更新（需联网，默认关闭）");
     AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(pm, MF_STRING, IDM_OUTLINE,    L"大纲\tCtrl+P");
     AppendMenuW(pm, MF_STRING, IDM_LINKS,      L"反向链接与孤儿笔记\tCtrl+Shift+L");
@@ -908,6 +1374,7 @@ static void DoNew(void)
     g_eolLF = TRUE;
     g_bomUtf8 = FALSE;
     g_draftSaved = FALSE;
+    g_archivedTree[0] = 0;   /* BUGFIX (v2.3.1): see note in LoadFile() */
     UpdateTitle();
 }
 
@@ -1356,7 +1823,7 @@ static LRESULT CALLBACK HistWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        HBRUSH br = CreateSolidBrush(RGB(255, 255, 255));
+        HBRUSH br = CreateSolidBrush(COL_WNDBG);
         FillRect(dc, &rc, br);
         DeleteObject(br);
         HBRUSH bdr = CreateSolidBrush(COL_BORDER);
@@ -2068,6 +2535,31 @@ static void StatusTick(void)
 {
     static int s_half;
     if (!(++s_half & 1)) ExtCheck();    /* every other 500 ms tick */
+
+    /* A5: split-view synchronized scrolling. One direction only (editor
+     * drives preview) -- the editor is where typing happens, so it is
+     * the natural source of truth; mirroring the preview's independent
+     * wheel-scroll back onto the native edit control's caret/view was
+     * judged too likely to feel janky (stealing scroll position while
+     * the user is reading the preview) to ship without being able to
+     * try it live, so that direction is intentionally left alone --
+     * see CHANGES.md. Piggy-backs on this existing 500ms tick instead
+     * of subclassing edit-scroll notifications, since EN_VSCROLL only
+     * fires for scrollbar drags, never for wheel/keyboard scrolling. */
+    if (g_view == VIEW_SPLIT && g_doc.height > 0) {
+        int totalLines = (int)SendMessageW(g_edit, EM_GETLINECOUNT, 0, 0);
+        if (totalLines > 0) {
+            int first = (int)SendMessageW(g_edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+            double frac = (double)first / (double)totalLines;
+            if (frac < 0) frac = 0; if (frac > 1) frac = 1;
+            int want = (int)(frac * g_doc.height);
+            if (want != g_scrollY) {
+                g_scrollY = want;
+                UpdateScroll();
+                InvalidateRect(g_hwnd, NULL, FALSE);
+            }
+        }
+    }
 
     DWORD selStart = 0, selEnd = 0;
     SendMessageW(g_edit, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
@@ -3612,6 +4104,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: {
         g_hwnd = hwnd;
+#if ENABLE_RICHEDIT_UPGRADE
+        /* probe msftedit.dll BEFORE choosing the window class: this must
+         * run first, otherwise g_useRichEd is read while still FALSE
+         * (see the BUGFIX note above g_useRichEd's declaration). */
+        InitRichEdit();
+#endif
          g_edit = CreateWindowExW(0,
              g_useRichEd ? L"RichEdit50W" : L"EDIT", L"",
              WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE
@@ -3650,6 +4148,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_trayOn = Shell_NotifyIconW(NIM_ADD, &g_nid);
         md_set_link_sink(LinkSink, NULL);
         TryRestoreDraft();
+        ApplyTheme();   /* now that g_edit exists, push its bg color too */
+        if (g_checkUpdate) {
+            HANDLE th = CreateThread(NULL, 0, UpdateCheckThread, NULL, 0, NULL);
+            if (th) CloseHandle(th);   /* fire-and-forget; thread frees its own handles */
+        }
         if (g_topmost)
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE);
@@ -3671,6 +4174,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_SETTINGCHANGE:
+        /* live-follow the Windows light/dark toggle (A3) without a
+         * restart, but only while the user has not pinned a manual
+         * choice (g_themeMode == 0, "follow system") */
+        if (g_themeMode == 0 && lp
+            && lstrcmpW((LPCWSTR)lp, L"ImmersiveColorSet") == 0) {
+            ApplyTheme();
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+        break;
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        /* dark-mode repaint (A3) for the few plain EDIT/STATIC children
+         * that live directly on the main window (the body editor, the
+         * find/replace bar, the outline filter box). Popups that run
+         * their own WNDPROC (settings dialog, outline/wiki/slash lists,
+         * history panel) are owner-drawn already and are recolored
+         * separately where noted in CHANGES.md -- not covered here. */
+        HWND ctl = (HWND)lp;
+        if (ctl == g_edit || ctl == g_findEdit || ctl == g_replEdit
+            || ctl == g_olFilter) {
+            HDC cdc = (HDC)wp;
+            SetTextColor(cdc, COL_BTNTXT);
+            SetBkColor(cdc, COL_WNDBG);
+            SetBkMode(cdc, OPAQUE);
+            return (LRESULT)g_editBkBrush;
+        }
+        break;
+    }
 
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -3728,7 +4262,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 DeleteObject(hb);
             }
         } else {
-            FillRect(mem, &rcBody, (HBRUSH)GetStockObject(WHITE_BRUSH));
+            HBRUSH bodyBg = CreateSolidBrush(COL_WNDBG);
+            FillRect(mem, &rcBody, bodyBg);
+            DeleteObject(bodyBg);
         }
         DrawHeader(mem, &rcClient);
         if (g_view == VIEW_GRAPH) {
@@ -3789,6 +4325,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_FINDPREV: DoFind(-1);              return 0;
         case IDM_ZOOM:     ApplyZoom(wp == (WPARAM)-1 ? -1 : 1); return 0;
         case IDM_SETTINGS: ShowSettings();          return 0;
+        case IDM_SEARCHALL: ShowSearchAll();        return 0;
+        case IDM_UPDATE_GO: {
+            wchar_t url[256];
+            wsprintfW(url, L"https://github.com/iamsamyiok/mdlite/releases/latest");
+            ShellExecuteW(hwnd, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+            return 0;
+        }
+        case IDM_UPDATE_TOGGLE:
+            g_checkUpdate = !g_checkUpdate;
+            CfgSetDword(L"CheckUpdate", (DWORD)(g_checkUpdate ? 1 : 0));
+            return 0;
+        case IDM_THEME_AUTO:  g_themeMode = 0; goto theme_apply;
+        case IDM_THEME_LIGHT: g_themeMode = 1; goto theme_apply;
+        case IDM_THEME_DARK:  g_themeMode = 2;
+        theme_apply:
+            CfgSetDword(L"ThemeMode", (DWORD)g_themeMode);
+            ApplyTheme();
+            InvalidateRect(hwnd, NULL, TRUE);
+            return 0;
         case IDM_OUTLINE:
             if (g_olWnd) HideOutline();
             else ShowOutline();
@@ -3827,6 +4382,40 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (wp == 'L' && (GetKeyState(VK_SHIFT) & 0x8000)) {
                 SendMessageW(hwnd, WM_EDITCMD, IDM_LINKS, 0); return 0;
             }
+            if (wp == 'F' && (GetKeyState(VK_SHIFT) & 0x8000)) {
+                SendMessageW(hwnd, WM_EDITCMD, IDM_SEARCHALL, 0); return 0;
+            }
+            if (wp == VK_TAB) {
+                /* A1, reduced scope (see CHANGES.md): MDLite's document
+                 * state (g_doc/g_path/g_dirty/tree+graph+history/backlink
+                 * indices...) is one global singleton, not an array of
+                 * per-document records. Building true concurrent tabs
+                 * means a few dozen of those globals all get correctly
+                 * saved/restored on every switch -- exactly the bug class
+                 * just fixed above for g_archivedTree (a global that WAS
+                 * forgotten on switch). Doing that correctly for the
+                 * whole set, by hand, with no compiler here to catch a
+                 * forgotten reset, is a real data-integrity risk. Ctrl+
+                 * Tab/Ctrl+Shift+Tab instead cycle the *already proven*
+                 * MRU list through the *already proven* ConfirmDiscard()+
+                 * LoadFile() path -- same one-document-at-a-time model,
+                 * just a fast way to hop between recent files without
+                 * touching File/Open. Ctrl+W returns to a blank doc. */
+                if (g_mruN > 0) {
+                    static int s_mruCur = -1;
+                    int dir = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+                    s_mruCur = (s_mruCur + dir + g_mruN) % g_mruN;
+                    if (ConfirmDiscard()) {
+                        if (!LoadFile(g_mru[s_mruCur])) {
+                            MessageBoxW(hwnd, L"无法打开文件，已从列表移除。",
+                                        APP_NAME, MB_ICONWARNING);
+                            MruRemove(s_mruCur);
+                        }
+                    }
+                }
+                return 0;
+            }
+            if (wp == 'W') { SendMessageW(hwnd, WM_EDITCMD, IDM_NEW, 0); return 0; }
             if (wp == 'F') { SendMessageW(hwnd, WM_EDITCMD, IDM_FIND, 0); return 0; }
             if (wp == 'H') { SendMessageW(hwnd, WM_EDITCMD, IDM_REPLACE, 0); return 0; }
             if (wp == VK_OEM_COMMA) { SendMessageW(hwnd, WM_EDITCMD, IDM_SETTINGS, 0); return 0; }
@@ -4287,6 +4876,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SaveSettings();
         md_free(&g_doc);
         if (g_hRichEd) FreeLibrary(g_hRichEd);
+        if (g_editBkBrush) { DeleteObject(g_editBkBrush); g_editBkBrush = NULL; }
         PostQuitMessage(0);
         return 0;
     }
@@ -5084,6 +5674,8 @@ static void SaveSettings(void)
     CfgSetDword(L"Topmost", (DWORD)(g_topmost ? 1 : 0));
     CfgSetDword(L"TreeBar", (DWORD)(TreeShown() ? 1 : 0));
     CfgSetDword(L"IndentRet", (DWORD)(g_indentRet ? 1 : 0));
+    CfgSetDword(L"ThemeMode", (DWORD)g_themeMode);
+    CfgSetDword(L"CheckUpdate", (DWORD)(g_checkUpdate ? 1 : 0));
     static const struct { const wchar_t *name; const wchar_t *v; }
     strs[] = { { L"AiBase", g_aiBase }, { L"AiModel", g_aiModel },
                { L"AiKey", g_aiKey },   { L"AiSys", g_aiSys },
@@ -5159,8 +5751,17 @@ static void DraftPath(wchar_t *out, int cch)
 static BOOL WriteDraft(void)
 {
     if (!g_dirty || !g_hwnd) return TRUE;
+    /* BUGFIX (v2.3.1): this used to call DeleteFileW(g_path) on the
+     * "editor is empty" branch below -- that deletes the user's real
+     * saved document, not the draft! Trigger: open a saved file, select
+     * all + delete, wait for autosave (TIMER_AUTO writes the now-empty
+     * g_path successfully, then calls WriteDraft() here) -> the real
+     * file on disk was being unlinked while MDLite still thinks it is
+     * saved. Compute and use the draft path instead. */
+    wchar_t dp[MAX_PATH];
+    DraftPath(dp, MAX_PATH);
     int len = GetWindowTextLengthW(g_edit);
-    if (len <= 0) { DeleteFileW(g_path); return TRUE; }
+    if (len <= 0) { DeleteFileW(dp); return TRUE; }
     wchar_t *wbuf = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
     if (!wbuf) return FALSE;
     GetWindowTextW(g_edit, wbuf, len + 1);
@@ -5170,7 +5771,6 @@ static BOOL WriteDraft(void)
     if (!u8) { free(wbuf); return FALSE; }
     WideCharToMultiByte(CP_UTF8, 0, wbuf, len, u8, u8len, NULL, NULL);
     free(wbuf);
-    wchar_t dp[MAX_PATH]; DraftPath(dp, MAX_PATH);
     BOOL ok = WriteAllBytes(dp, u8, u8len);
     free(u8);
     if (ok) g_draftSaved = TRUE;
@@ -5257,6 +5857,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmdLine, int show)
     CfgInit();   /* portable ini detection before any settings access */
     CfgGetStr(L"Vault", g_vaultDir, MAX_PATH);
     TreeSetVault(g_vaultDir);
+    g_themeMode = (int)CfgGetDword(L"ThemeMode", 0);  /* 0=follow system */
+    ApplyTheme();   /* palette must be ready before the first WM_PAINT */
+    g_checkUpdate = CfgGetDword(L"CheckUpdate", 0) != 0;  /* D: off by default */
 
     /* single instance: a second launch just surfaces the running one
      * (works for tray-hidden windows too - FindWindow sees hidden) */

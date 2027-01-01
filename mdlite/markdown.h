@@ -14,7 +14,17 @@ enum {
     RF_IMAGE  = 32,  /* image alt text, italic gray */
     RF_HL     = 64,  /* ==highlight== */
     RF_SUP    = 128, /* superscript (footnote refs) */
-    RF_WIKILINK = 256 /* [[target]] internal link between notes */
+    RF_WIKILINK = 256, /* [[target]] internal link between notes */
+    /* A4: lightweight fenced-code syntax highlighting. RF_CODELINE marks
+     * a token that belongs to a fenced code *block* line -- it gets the
+     * monospace font/metrics like RF_CODE, but (unlike RF_CODE) must NOT
+     * trigger the inline-code rounded-pill background or extra spacing
+     * in draw_runs(), since a code line is split into many small runs
+     * here (one per token) and painting a separate pill per token would
+     * fragment what should be one continuous line background. RF_KEYWORD
+     * recolors a token as a language keyword. */
+    RF_CODELINE = 512,
+    RF_KEYWORD  = 1024
 };
 
 /* block line types */
@@ -71,6 +81,8 @@ typedef struct MDLine {
     char alert;      /* quote line: 0 plain, 1..5 [!TYPE] tag line,
                       * 6 body line inside a callout card */
     char hlbar;      /* text line fully wrapped in ==..== : bar */
+    char lang;       /* A4: fenced code language for this LT_CODE line:
+                      * 0 none, 1 c/c++, 2 python, 3 js/ts, 4 bash/sh */
     /* table row payload (LT_TABLEROW) */
     MDCell *cells;
     int ncells;
@@ -146,7 +158,7 @@ void md_set_link_sink(MdLinkSink cb, void *ctx);
 /* theme colors (set by main.c, kept here as externs for simplicity) */
 extern COLORREF g_colText, g_colHeading, g_colQuote, g_colCodeBg,
                 g_colCodeInlineBg, g_colLink, g_colHr, g_colQuoteBar,
-                g_colHeadingRule;
+                g_colHeadingRule, g_colKeyword;
 
 /* UI / mono face names shared from main.c (Wine-safe CJK faces) */
 const wchar_t *UiFaceName(void);
