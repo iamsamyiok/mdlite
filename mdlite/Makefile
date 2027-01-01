@@ -14,9 +14,9 @@ icon.o: icon.rc icon.ico
 	x86_64-w64-mingw32-windres icon.rc -O coff -o $@
 
 test: test.exe testrender.exe
-	DISPLAY= /usr/lib/wine/wine64 wineboot --init || true
-	DISPLAY= /usr/lib/wine/wine64 test.exe > test.log 2>&1; ec=$$?; cat test.log; if [ $$ec -ne 0 ]; then echo "::error::test.exe exit $$ec"; tail -5 test.log | while IFS= read -r l; do echo "::error::$$l"; done; exit $$ec; fi
-	DISPLAY= /usr/lib/wine/wine64 testrender.exe > testrender.log 2>&1; ec=$$?; cat testrender.log; if [ $$ec -ne 0 ]; then echo "::error::testrender.exe exit $$ec"; tail -5 testrender.log | while IFS= read -r l; do echo "::error::$$l"; done; exit $$ec; fi
+	DISPLAY= wine64 wineboot --init || true
+	DISPLAY= wine64 test.exe > test.log 2>&1; ec=$$?; cat test.log; if [ $$ec -ne 0 ]; then echo "::error::test.exe exit $$ec"; tail -5 test.log | while IFS= read -r l; do echo "::error::$$l"; done; exit $$ec; fi
+	DISPLAY= wine64 testrender.exe > testrender.log 2>&1; ec=$$?; cat testrender.log; if [ $$ec -ne 0 ]; then echo "::error::testrender.exe exit $$ec"; tail -5 testrender.log | while IFS= read -r l; do echo "::error::$$l"; done; exit $$ec; fi
 
 test.exe: test.c markdown.c markdown.h editlogic.c editlogic.h backlinks.c backlinks.h
 	$(CC) -O2 -Wall -Wextra -std=c99 test.c markdown.c editlogic.c backlinks.c -o $@ -Wl,-s $(LIBS)
