@@ -9,6 +9,10 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <shlobj.h>
+#include <winhttp.h>
+#include <richedit.h>
+
+static wchar_t g_vaultDir[MAX_PATH]; /* defined with settings below; fwd for search */
 #include "mdlite.h"
 #include "markdown.h"
 #include "tree.h"
@@ -4979,7 +4983,7 @@ static HWND   g_hkEdit;
 static WNDPROC g_hkProc;
 static UINT   g_dlgMod, g_dlgVk;   /* dialog-local hotkey state */
 /* ---- vault folder: fixed scope for tree / graph / orphans ---- */
-static wchar_t g_vaultDir[MAX_PATH];
+/* g_vaultDir declared near top of file */
 
 static void ApplyVault(void)
 {
