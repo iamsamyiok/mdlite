@@ -98,3 +98,9 @@ make test     # wine 跑 test.exe + testrender.exe
 | Ctrl+J | 选区 AI 指令 |
 | Tab | 插入 4 空格缩进 |
 | Esc | 预览模式返回编辑 / 中断 AI |
+| Ctrl+Shift+F | 全文搜索（v2.3.1） |
+| Ctrl+Tab / Ctrl+Shift+Tab | 最近文件前进/后退切换（v2.3.1） |
+| Ctrl+W | 新建空白文档（v2.3.1） |
+| Ctrl+Shift+F | 全文搜索（v2.3.1） |
+| Ctrl+Tab / Ctrl+Shift+Tab | 最近文件前进/后退切换（v2.3.1） |
+| Ctrl+W | 新建空白文档（v2.3.1） |

@@ -423,7 +423,7 @@ void BacklinksSyncDir(const wchar_t *dir)
                 if (lstrcmpiW(cur.v[k], want.v[k]) != 0) { same = FALSE; break; }
         if (same) {
             BlListFree(&want); BlListFree(&cur);
-            free(nt->lines);
+            free(nt->lines); nt->lines = NULL;
             continue;
         }
 
@@ -451,7 +451,7 @@ void BacklinksSyncDir(const wchar_t *dir)
         wchar_t *nw = (wchar_t *)malloc((size_t)cap * sizeof(wchar_t));
         if (!nw) {
             BlListFree(&want); BlListFree(&cur);
-            free(nt->lines);
+            free(nt->lines); nt->lines = NULL;
             continue;
         }
         int n2 = 0;
@@ -479,7 +479,7 @@ void BacklinksSyncDir(const wchar_t *dir)
 
         free(nw);
         BlListFree(&want); BlListFree(&cur);
-        free(nt->lines);
+        free(nt->lines); nt->lines = NULL;
     }
 
     /* cleanup */

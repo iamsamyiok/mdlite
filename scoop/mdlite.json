@@ -1,0 +1,30 @@
+{
+  "_comment": "scoop manifest draft — NOT validated with `scoop checkver`/`scoop install <path> --dry-run` (no Windows/scoop tooling in this environment). hash is a PLACEHOLDER: compute the real sha256 of the release MDLite.exe before publishing (`sha256sum MDLite.exe` or `CertUtil -hashfile MDLite.exe SHA256`).",
+  "version": "2.3.1",
+  "description": "A minimal, single-exe native Windows Markdown editor (~170KB, zero dependencies)",
+  "homepage": "https://github.com/iamsamyiok/mdlite",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/iamsamyiok/mdlite/releases/download/v2.3.1/MDLite.exe#/mdlite.exe",
+      "hash": "REPLACE_WITH_REAL_SHA256_OF_THE_RELEASE_EXE"
+    }
+  },
+  "bin": "mdlite.exe",
+  "shortcuts": [
+    [ "mdlite.exe", "MDLite" ]
+  ],
+  "persist": [
+    "mdlite"
+  ],
+  "checkver": {
+    "github": "https://github.com/iamsamyiok/mdlite"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/iamsamyiok/mdlite/releases/download/v$version/MDLite.exe#/mdlite.exe"
+      }
+    }
+  }
+}

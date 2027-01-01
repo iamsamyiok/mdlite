@@ -44,7 +44,16 @@
 #define IDM_LINKS      1025
 #define IDM_GRAPH      1026
 #define IDM_HISTORY    1027
+#define IDM_THEME_AUTO   1028
+#define IDM_THEME_LIGHT  1029
+#define IDM_THEME_DARK   1030
+#define IDM_SEARCHALL    1031   /* workspace full-text search (A2) */
+#define IDM_TAB_NEW      1032   /* tabs (A1): open a new blank tab */
+#define IDM_TAB_CLOSE    1033   /* tabs (A1): close the active tab */
 #define IDM_MRU_BASE   2000   /* + index, up to 2009 */
+#define IDM_TAB_BASE   3000   /* + index, up to 3031 (MAX_TABS) */
+#define IDM_UPDATE_GO  1034   /* D: open the release page for a found update */
+#define IDM_UPDATE_TOGGLE 1035  /* D: enable/disable the startup update check */
 
 /* view states */
 #define VIEW_EDIT    0
